@@ -1,10 +1,13 @@
 ﻿#include <windows.h>
-#include <iostream>
-#include <vector>
-#include <string>
-#include <stdexcept>
+
+#include <clocale>
 #include <cctype>
+#include <iostream>
 #include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <cstdio>
 
 using namespace std;
 
@@ -13,14 +16,22 @@ int position = 0;
 
 typedef double (*CalculateFunction)(const double*, int);
 typedef int (*GetArgumentCountFunction)();
+typedef const char* (*GetNameFunction)();
+
+bool pluginsInitialized = false;
 
 struct Plugin {
-    HMODULE library;
-    CalculateFunction calculate;
-    GetArgumentCountFunction getArgumentCount;
+    HMODULE library = nullptr;
+    CalculateFunction calculate = nullptr;
+    GetArgumentCountFunction getArgumentCount = nullptr;
 };
 
-map<string, Plugin> pluginFunctions;
+map<string, Plugin>& getPluginFunctions()
+{
+    static map<string, Plugin> pluginFunctions;
+    pluginsInitialized = true;
+    return pluginFunctions;
+}
 
 double parseExpression();
 
@@ -79,13 +90,13 @@ double parseFunction()
 
     position++;
 
-    auto it = pluginFunctions.find(name);
+    auto it = getPluginFunctions().find(name);
 
-    if (it == pluginFunctions.end()) {
+    if (it == getPluginFunctions().end()) {
         throw runtime_error("Неизвестная функция: " + name);
     }
 
-    if (args.size() != it->second.getArgumentCount()) {
+    if (args.size() != static_cast<size_t>(it->second.getArgumentCount())) {
         throw runtime_error("Неверное количество аргументов функции " + name);
     }
 
@@ -105,16 +116,18 @@ double parseFunction()
     }
 }
 
-// пропуск пробелов
-void skipSpaces() {
+// Пропуск пробелов.
+void skipSpaces()
+{
     while (position < expression.size() &&
         isspace(static_cast<unsigned char>(expression[position]))) {
         position++;
     }
 }
 
-// прочтение числа/выражений в скобках
-double parseNumber() {
+// Чтение числа или выражения в скобках.
+double parseNumber()
+{
     skipSpaces();
 
     if (position < expression.size() && expression[position] == '(') {
@@ -164,8 +177,9 @@ double parseNumber() {
     return stod(expression.substr(start, position - start));
 }
 
-// возведение в степень через плагин
-double parsePower() {
+// Возведение в степень через плагин.
+double parsePower()
+{
     double base = parseNumber();
 
     skipSpaces();
@@ -175,15 +189,14 @@ double parsePower() {
 
         double exponent = parsePower();
 
-        auto it = pluginFunctions.find("power");
+        auto it = getPluginFunctions().find("power");
 
-        if (it == pluginFunctions.end()) {
+        if (it == getPluginFunctions().end()) {
             throw runtime_error("Плагин power не загружен");
         }
 
-        double args[2] = { base, exponent };
-
         try {
+            double args[2] = { base, exponent };
             base = it->second.calculate(args, 2);
         }
         catch (const exception& error) {
@@ -199,8 +212,9 @@ double parsePower() {
     return base;
 }
 
-// умножение и деление
-double parseTerm() {
+// Умножение и деление.
+double parseTerm()
+{
     double result = parsePower();
 
     while (true) {
@@ -229,8 +243,9 @@ double parseTerm() {
     return result;
 }
 
-// сложение и вычитание
-double parseExpression() {
+// Сложение и вычитание.
+double parseExpression()
+{
     double result = parseTerm();
 
     while (true) {
@@ -252,6 +267,7 @@ double parseExpression() {
     return result;
 }
 
+// Поиск DLL-файлов в папке plugins.
 vector<string> findPlugins()
 {
     vector<string> plugins;
@@ -278,108 +294,108 @@ vector<string> findPlugins()
     return plugins;
 }
 
-int main() {
-    setlocale(LC_ALL, "Russian");
+// Загрузка одного плагина.
+void loadPlugin(const string& pluginName)
+{
+    string path = "plugins\\" + pluginName;
 
-    char currentPath[MAX_PATH];
+    cout << "\nЗагрузка плагина: " << pluginName << '\n';
 
-    GetCurrentDirectoryA(MAX_PATH, currentPath);
+    HMODULE library = LoadLibraryA(path.c_str());
 
-    cout << "Рабочая папка: " << currentPath << endl;
+    if (library == nullptr) {
+        cout << "Не удалось загрузить плагин. Код ошибки: " << GetLastError() << '\n';
+        return;
+    }
 
+    CalculateFunction calculate =
+        reinterpret_cast<CalculateFunction>(
+            GetProcAddress(library, "calculate")
+            );
+
+    GetNameFunction getName =
+        reinterpret_cast<GetNameFunction>(
+            GetProcAddress(library, "getName")
+            );
+
+    GetArgumentCountFunction getArgumentCount =
+        reinterpret_cast<GetArgumentCountFunction>(
+            GetProcAddress(library, "getArgumentCount")
+            );
+
+    if (calculate == nullptr ||
+        getName == nullptr ||
+        getArgumentCount == nullptr) {
+        cout << "В DLL отсутствуют необходимые функции" << '\n';
+        FreeLibrary(library);
+        return;
+    }
+
+    const char* functionName = getName();
+
+    if (functionName == nullptr || string(functionName).empty()) {
+        cout << "У плагина отсутствует имя функции" << '\n';
+        FreeLibrary(library);
+        return;
+    }
+
+    string name = functionName;
+
+    if (getPluginFunctions().find(name) != getPluginFunctions().end()) {
+        cout << "Функция " << name << " уже зарегистрирована. Плагин пропущен." << '\n';
+        FreeLibrary(library);
+        return;
+    }
+
+    cout << "Название функции: " << name << '\n';
+    cout << "Количество аргументов: " << getArgumentCount() << '\n';
+
+    Plugin newPlugin;
+    newPlugin.library = library;
+    newPlugin.calculate = calculate;
+    newPlugin.getArgumentCount = getArgumentCount;
+
+    getPluginFunctions()[name] = newPlugin;
+
+    try {
+        if (name == "power") {
+            double args[2] = { 2, 4 };
+            cout << "Проверка: 2 и 4 -> " << calculate(args, 2) << '\n';
+        }
+        else if (name == "sin") {
+            double args[1] = { 90 };
+            cout << "Проверка: sin(90) -> " << calculate(args, 1) << '\n';
+        }
+    }
+    catch (const exception& error) {
+        cout << "Ошибка плагина: " << error.what() << '\n';
+    }
+}
+
+// Загрузка и регистрация всех найденных плагинов.
+void loadPlugins()
+{
     vector<string> plugins = findPlugins();
 
     if (plugins.empty()) {
-        cout << "В папке plugins не найдено DLL-плагинов." << endl;
+        cout << "В папке plugins не найдено DLL-плагинов." << '\n';
     }
 
-    cout << "Найдено плагинов: " << plugins.size() << endl;
+    cout << "Найдено плагинов: " << plugins.size() << '\n';
 
     for (const string& plugin : plugins) {
-        cout << plugin << endl;
+        cout << plugin << '\n';
     }
 
-    // цикл загрузки найденных плагинов
     for (const string& plugin : plugins) {
-        string path = "plugins\\" + plugin;
-
-        cout << "\nЗагрузка плагина: " << plugin << endl;
-
-        HMODULE library = LoadLibraryA(path.c_str());
-
-        if (library == NULL) {
-            cout << "Не удалось загрузить плагин. Код ошибки: "
-                << GetLastError() << endl;
-            continue;
-        }
-
-        typedef const char* (*GetNameFunction)();
-
-        CalculateFunction calculate =
-            (CalculateFunction)GetProcAddress(library, "calculate");
-
-        GetNameFunction getName =
-            (GetNameFunction)GetProcAddress(library, "getName");
-
-        GetArgumentCountFunction getArgumentCount =
-            (GetArgumentCountFunction)GetProcAddress(
-                library,
-                "getArgumentCount"
-            );
-
-        if (calculate == NULL ||
-            getName == NULL ||
-            getArgumentCount == NULL) {
-            cout << "В DLL отсутствуют необходимые функции" << endl;
-            FreeLibrary(library);
-            continue;
-        }
-
-        const char* functionName = getName();
-
-        if (functionName == NULL || string(functionName).empty()) {
-            cout << "У плагина отсутствует имя функции" << endl;
-            FreeLibrary(library);
-            continue;
-        }
-
-        if (pluginFunctions.find(functionName) != pluginFunctions.end()) {
-            cout << "Функция " << functionName
-                << " уже зарегистрирована. Плагин пропущен." << endl;
-            FreeLibrary(library);
-            continue;
-        }
-
-        cout << "Название функции: " << getName() << endl;
-
-        cout << "Количество аргументов: "
-            << getArgumentCount() << endl;
-
-        Plugin plugin;
-        plugin.library = library;
-        plugin.calculate = calculate;
-        plugin.getArgumentCount = getArgumentCount;
-
-        pluginFunctions[getName()] = plugin;
-
-        try {
-            if (string(getName()) == "power") {
-                double args[2] = { 2, 4 };
-                cout << "Проверка: 2 и 4 -> "
-                    << calculate(args, 2) << endl;
-            }
-            else if (string(getName()) == "sin") {
-                double args[1] = { 90 };
-                cout << "Проверка: sin(90) -> "
-                    << calculate(args, 1) << endl;
-            }
-        }
-        catch (const exception& error) {
-            cout << "Ошибка плагина: " << error.what() << endl;
-        }
+        loadPlugin(plugin);
     }
+}
 
-    cout << "Калькулятор. Введите выражение или exit для выхода." << endl;
+// Основной цикл ввода и вычисления выражений.
+void runCalculator()
+{
+    cout << "Калькулятор. Введите выражение или exit для выхода." << '\n';
 
     while (true) {
         cout << "> ";
@@ -403,16 +419,53 @@ int main() {
                 throw runtime_error("Лишние символы в выражении");
             }
 
-            cout << "= " << result << endl;
+            cout << "= " << result << '\n';
         }
         catch (const exception& error) {
-            cout << "Ошибка: " << error.what() << endl;
+            cout << "Ошибка: " << error.what() << '\n';
         }
     }
+}
 
-    for (auto& item : pluginFunctions) {
-        FreeLibrary(item.second.library);
+// Освобождение загруженных библиотек.
+void unloadPlugins() {
+    if (!pluginsInitialized) {
+        return;
     }
+    for (auto& item : getPluginFunctions()) {
+        if (item.second.library != nullptr) {
+            FreeLibrary(item.second.library);
+            item.second.library = nullptr;
+        }
+    }
+    getPluginFunctions().clear();
+}
 
+int main() {
+    try {
+        setlocale(LC_ALL, "Russian");
+
+        char currentPath[MAX_PATH];
+
+        GetCurrentDirectoryA(MAX_PATH, currentPath);
+
+        cout << "Рабочая папка: " << currentPath << '\n';
+
+        loadPlugins();
+
+        runCalculator();
+
+        unloadPlugins();
+    }
+    catch (const exception& e)
+    {
+        fprintf(stderr, "Ошибка: %s\n", e.what());
+        return 1;
+    }
+    catch (...)
+    {
+        fputs("Неизвестная критическая ошибка.\n", stderr);
+        return 1;
+    }
     return 0;
 }

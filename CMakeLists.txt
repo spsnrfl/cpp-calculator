@@ -19,6 +19,10 @@ add_executable(Calculator
     Calculator/Calculator.cpp
 )
 
+target_compile_options(Calculator PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/EHsc>
+)
+
 set(PLUGIN_OUTPUT_DIR "${CMAKE_BINARY_DIR}/plugins")
 
 function(configure_plugin target)
@@ -34,16 +38,16 @@ function(configure_plugin target)
 endfunction()
 
 add_library(PowerPlugin SHARED
-    PowerPlugin/PowerPlugin.cpp
+    PowerPlugin/power.cpp
 )
 configure_plugin(PowerPlugin)
 
 add_library(SinPlugin SHARED
-    SinPlugin/SinPlugin.cpp
+    SinPlugin/sin.cpp
 )
 configure_plugin(SinPlugin)
 
 add_library(LnPlugin SHARED
-    LnPlugin/LnPlugin.cpp
+    LnPlugin/ln.cpp
 )
 configure_plugin(LnPlugin)
